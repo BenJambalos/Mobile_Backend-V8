@@ -74,6 +74,28 @@ function computeUtcOffset(timeZone, at = new Date()) {
 }
 const DISPLAY_UTC_OFFSET = computeUtcOffset(DISPLAY_TIMEZONE);
 
+// Start of the calendar day in the display timezone, returned as a UTC instant.
+function startOfDisplayDay(value) {
+  const d = toDate(value);
+  if (!d) return null;
+  const match = /^([+-])(\d{2}):(\d{2})$/.exec(DISPLAY_UTC_OFFSET);
+  if (!match) return null;
+  const sign = match[1] === '-' ? -1 : 1;
+  const offsetMs = sign * (Number(match[2]) * 60 + Number(match[3])) * 60000;
+  const displayWallTime = new Date(d.getTime() + offsetMs);
+  displayWallTime.setUTCHours(0, 0, 0, 0);
+  return new Date(displayWallTime.getTime() - offsetMs);
+}
+
+// Reports use rolling 7/30-day windows, while a daily report starts at local midnight.
+function reportPeriodRange(period, at = new Date()) {
+  const end = toDate(at);
+  if (!end) return null;
+  if (period === 'daily') return { start: startOfDisplayDay(end), end };
+  const days = period === 'monthly' ? 30 : 7;
+  return { start: new Date(end.getTime() - days * 24 * 60 * 60 * 1000), end };
+}
+
 // SQL fragment: a TIMESTAMP column (read in a UTC session, see db.js) expressed
 // as display-zone wall-clock time.
 function localSql(column) {
@@ -91,5 +113,7 @@ module.exports = {
   dayKey,
   dateGroupFor,
   computeUtcOffset,
+  startOfDisplayDay,
+  reportPeriodRange,
   localSql,
 };

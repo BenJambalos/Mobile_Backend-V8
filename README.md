@@ -36,9 +36,9 @@ No `mysql` command line? Every `mysql ... < file.sql` above works as
 **Already have a database with data?** Do NOT re-run `schema.sql`. Run the
 migrations in order instead: `001_account_approval.sql`, then
 `002_device_status_and_reading_pond.sql`, then
-`003_one_device_per_pond.sql` (see the notes at the top of each; each is safe
-to repeat). 003 is the one that makes moving a device between ponds instant
-and correct.
+`003_one_device_per_pond.sql`, and `008_account_presence.sql` (see the notes
+at the top of each; each is safe to repeat). 003 is the one that makes moving
+a device between ponds instant and correct.
 
 `database1/seed_data.sql` populates it with the same demo data the app
 already shows: farm owner Juan Dela Cruz, 4 ponds (Normal/Warning/
@@ -99,9 +99,11 @@ node seed_generator.js
     changes the password. See *Password reset email*.
   - `signup` now creates the account as **PENDING** and returns no token.
   - `login` answers 403 (`code: ACCOUNT_PENDING` / `ACCOUNT_REJECTED`) until a Super Admin approves; on success it also returns `role`, `accountStatus` and `setup` (`hasFarm`, `pondCount`, `deviceCount`).
+- `POST /api/auth/presence/heartbeat` and `POST /api/auth/logout` (requires auth) — heartbeat every 10 seconds while the app is foregrounded; account presence becomes offline after 30 seconds without a heartbeat, and logout marks it offline immediately.
 - `GET /api/auth/me` — same account/setup state, for resuming setup
 - `PUT /api/auth/change-password` (requires current password)
 - `GET/PUT /api/profile`, `GET/PUT /api/farm`, `POST /api/farm` (create the farm during setup, once approved)
+- **Admin and Super Admin** — `GET /api/admin/accounts/presence` lists active accounts with online/offline status.
 - **Super Admin only** — `GET /api/admin/accounts/pending`, `PUT /api/admin/accounts/:accountId/approve`, `PUT /api/admin/accounts/:accountId/reject`
 - `GET/POST /api/ponds`, `PUT/DELETE /api/ponds/:id`, `GET /api/ponds/:id` (detail), `GET /api/ponds/:id/forecast`
 - `GET /api/devices`, `GET /api/devices/:id`, `PUT /api/devices/:id` (rename), `POST /api/devices/:id/assign`
@@ -117,10 +119,11 @@ node seed_generator.js
 - `GET /api/notifications` (+ `PUT .../read`, `PUT .../mark-all-read`)
 - `GET /api/reports/trend`, `/reading-logs`, `/alert-logs`, `/summary`, `/list` — the real SQL aggregation endpoints
 
-Every mutating/list endpoint except `/auth/*`, `/ingest/*` and
-`GET /devices/:deviceId/config` requires `Authorization: Bearer <token>`
-from login. Farm-scoped endpoints (ponds, devices, notifications, reports)
-answer `409 { code: "FARM_REQUIRED" }` until the account has created its farm.
+Every protected endpoint requires `Authorization: Bearer <token>` from login.
+The `/auth` login, signup and password-reset routes, `/ingest/*`, and
+`GET /devices/:deviceId/config` use their documented authentication rules.
+Farm-scoped endpoints (ponds, devices, notifications, reports) answer
+`409 { code: "FARM_REQUIRED" }` until the account has created its farm.
 
 ## Device registration
 
@@ -294,7 +297,8 @@ and with nothing configured a development server prints the code in its console 
    `003_...sql` the same way (each is safe to repeat; skip the ones you
    already ran), and, so a farmer can remove a device, also
    `database/migrations/006_device_provisioning.sql`, and, for "Forgot password",
-   `database/migrations/007_password_reset_codes.sql` (adds one column; safe to repeat).
+   `database/migrations/007_password_reset_codes.sql` (adds one column; safe to repeat), and
+   `database/migrations/008_account_presence.sql` (adds account last-seen tracking; safe to repeat).
 5. Check it: open `https://<domain>/api/health/db` — it must say
    `{"status":"ok","db":"ok"}`. The deploy log shows `Database connection OK`.
 6. Flutter: `flutter run --dart-define=API_BASE_URL=https://<domain>/api`

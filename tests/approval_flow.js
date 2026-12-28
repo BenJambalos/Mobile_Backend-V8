@@ -14,6 +14,7 @@
 // Devices are PROVISIONED (permanent Device ID + Device Key) outside the API, so this
 // test provisions one directly in the database - the same .env as the server.
 const { provisionDevices } = require('../utils/deviceProvisioning');
+const pool = require('../db');
 const BASE = process.env.API_BASE || 'http://localhost:4000/api';
 const SA_EMAIL = process.env.SUPERADMIN_EMAIL || 'superadmin@hyquai.test';
 const SA_PASSWORD = process.env.SUPERADMIN_PASSWORD || 'SuperAdmin123!';
@@ -67,6 +68,8 @@ async function call(method, path, { token, body, headers } = {}) {
     r = await call(m, p, { token: farmerToken });
     check(`farm_owner ${m} ${p.replace(aliceId, ':id')} -> 403`, r.status === 403, r);
   }
+  r = await call('GET', '/admin/accounts/presence', { token: farmerToken });
+  check('farm_owner cannot list account presence -> 403', r.status === 403, r);
   r = await call('GET', '/admin/accounts/pending');
   check('no token -> 401', r.status === 401, r);
   r = await call('GET', '/ponds', { token: farmerToken });
@@ -76,6 +79,9 @@ async function call(method, path, { token, body, headers } = {}) {
   r = await call('POST', '/auth/login', { body: { email: SA_EMAIL, password: SA_PASSWORD } });
   check('super admin login', r.status === 200 && r.body?.role === 'super_admin', r);
   const adminToken = r.body.token;
+  r = await call('GET', '/admin/accounts/presence', { token: adminToken });
+  check('super admin can list online/offline accounts', r.status === 200 && Array.isArray(r.body?.accounts), r);
+  check('super admin login is reported online', (r.body?.accounts || []).some((a) => a.role === 'super_admin' && a.online === true), r.body);
   r = await call('GET', '/admin/accounts/pending', { token: adminToken });
   const ids = (r.body?.accounts || []).map((a) => a.account_id);
   check('pending list contains alice + bob', ids.includes(aliceId) && ids.includes(bobId), r.body);
@@ -110,6 +116,18 @@ async function call(method, path, { token, body, headers } = {}) {
   check('approved login -> 200', r.status === 200 && r.body?.accountStatus === 'APPROVED', r);
   check('new approved user: hasFarm=false', r.body?.setup?.hasFarm === false, r.body?.setup);
   let tok = r.body.token;
+  r = await call('GET', '/admin/accounts/presence', { token: adminToken });
+  check('new farm owner appears online after login', (r.body?.accounts || []).some((a) => a.account_id === aliceId && a.online), r.body);
+  await pool.query(
+    'UPDATE accounts SET last_seen_at = DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 31 SECOND) WHERE account_id = ?',
+    [aliceId]
+  );
+  r = await call('GET', '/admin/accounts/presence', { token: adminToken });
+  check('account without a recent heartbeat appears offline', (r.body?.accounts || []).some((a) => a.account_id === aliceId && !a.online), r.body);
+  r = await call('POST', '/auth/presence/heartbeat', { token: tok });
+  check('authenticated heartbeat succeeds', r.status === 200 && r.body?.online === true, r);
+  r = await call('GET', '/admin/accounts/presence', { token: adminToken });
+  check('heartbeat restores online status', (r.body?.accounts || []).some((a) => a.account_id === aliceId && a.online), r.body);
   r = await call('GET', '/ponds', { token: tok });
   check('no farm yet: /ponds -> 409 FARM_REQUIRED', r.status === 409 && r.body?.code === 'FARM_REQUIRED', r);
   r = await call('POST', '/ponds', { token: tok, body: { name: 'Pond X' } });
@@ -199,6 +217,11 @@ async function call(method, path, { token, body, headers } = {}) {
   // demo farm untouched
   r = await call('GET', '/devices', { token: farmerToken });
   check('demo farm still has its 5 devices', r.body?.length === 5, r.body?.length);
+
+  r = await call('POST', '/auth/logout', { token: tok });
+  check('logout marks account offline', r.status === 200 && r.body?.online === false, r);
+  r = await call('GET', '/admin/accounts/presence', { token: adminToken });
+  check('logged-out account is shown offline', (r.body?.accounts || []).some((a) => a.account_id === aliceId && !a.online), r.body);
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

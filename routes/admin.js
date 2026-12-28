@@ -1,8 +1,35 @@
 const express = require('express');
 const pool = require('../db');
-const { requireAuth, requireSuperAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin, requireSuperAdmin } = require('../middleware/auth');
 
 const router = express.Router();
+
+// GET /api/admin/accounts/presence — available to Admins and Super Admins.
+router.get('/accounts/presence', requireAuth, requireAdmin, async (req, res) => {
+  const [rows] = await pool.query(
+    `SELECT a.account_id,
+            COALESCE(NULLIF(TRIM(CONCAT_WS(' ', up.first_name, up.middle_name, up.last_name)), ''), a.username) AS name,
+            COALESCE(up.email, a.username) AS email,
+            a.role,
+            a.last_seen_at,
+            (a.last_seen_at >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 30 SECOND)) AS online
+     FROM accounts a
+     LEFT JOIN user_profiles up ON up.account_id = a.account_id
+     WHERE a.status = 'active'
+     ORDER BY online DESC, a.last_seen_at DESC, a.account_id ASC`
+  );
+  res.json({
+    accounts: rows.map((r) => ({
+      account_id: r.account_id,
+      name: r.name,
+      email: r.email,
+      role: r.role,
+      online: Boolean(r.online),
+      last_seen_at: r.last_seen_at,
+    })),
+  });
+});
+
 router.use(requireAuth, requireSuperAdmin);
 
 // GET /api/admin/accounts/pending

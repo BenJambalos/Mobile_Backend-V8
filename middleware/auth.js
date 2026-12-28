@@ -39,10 +39,19 @@ async function requireSuperAdmin(req, res, next) {
   next();
 }
 
+async function requireAdmin(req, res, next) {
+  const [rows] = await pool.query('SELECT role, status FROM accounts WHERE account_id = ?', [req.accountId]);
+  const account = rows[0];
+  if (!account || !['admin', 'super_admin'].includes(account.role) || account.status !== 'active') {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+  next();
+}
+
 function signToken(payload) {
   return jwt.sign(payload, process.env.JWT_SECRET, {
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
   });
 }
 
-module.exports = { requireAuth, requireFarm, requireSuperAdmin, signToken };
+module.exports = { requireAuth, requireFarm, requireAdmin, requireSuperAdmin, signToken };

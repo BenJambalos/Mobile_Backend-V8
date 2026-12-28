@@ -3,7 +3,16 @@ const pool = require('../db');
 const { requireAuth, requireFarm } = require('../middleware/auth');
 const { paramStatus, PARAM_UNITS, STATUS_RANK } = require('../utils/status');
 const { STALE_READING_SECONDS } = require('../utils/pondState');
-const { iso, formatTime, formatDateLong, formatDateTime, DISPLAY_TIMEZONE, DISPLAY_UTC_OFFSET, localSql } = require('../utils/time');
+const {
+  iso,
+  formatTime,
+  formatDateLong,
+  formatDateTime,
+  DISPLAY_TIMEZONE,
+  DISPLAY_UTC_OFFSET,
+  localSql,
+  reportPeriodRange,
+} = require('../utils/time');
 
 const router = express.Router();
 router.use(requireAuth, requireFarm);
@@ -226,11 +235,13 @@ router.get('/reports/alert-logs', async (req, res) => {
 // preview screen field-for-field.
 router.get('/reports/summary', async (req, res) => {
   const { pondId } = req.query;
-  const period = req.query.period || 'weekly';
+  const requestedPeriod = String(req.query.period || 'weekly');
+  const period = ['daily', 'weekly', 'monthly'].includes(requestedPeriod)
+    ? requestedPeriod
+    : 'weekly';
+  const range = reportPeriodRange(period);
   const ownedPond = await ownedPondId(pondId, req.farmId);
   const thresholds = await getThresholds(req.farmId);
-
-  const intervalSql = period === 'daily' ? 'INTERVAL 1 DAY' : period === 'monthly' ? 'INTERVAL 30 DAY' : 'INTERVAL 7 DAY';
 
   const [pondRows] = await pool.query('SELECT pond_name FROM ponds WHERE pond_id = ? AND farm_id = ?', [pondId, req.farmId]);
   if (!pondRows.length) return res.status(404).json({ error: 'Pond not found' });
@@ -243,11 +254,11 @@ router.get('/reports/summary', async (req, res) => {
           ROUND(AVG(ph_level), 2) AS avg_ph, ROUND(MIN(ph_level), 2) AS min_ph, ROUND(MAX(ph_level), 2) AS max_ph,
           ROUND(AVG(dissolved_oxygen), 2) AS avg_do, ROUND(MIN(dissolved_oxygen), 2) AS min_do, ROUND(MAX(dissolved_oxygen), 2) AS max_do,
           ROUND(AVG(salinity), 2) AS avg_sal, ROUND(MIN(salinity), 2) AS min_sal, ROUND(MAX(salinity), 2) AS max_sal,
-          COUNT(*) AS reading_count, MIN(recorded_at) AS period_start, MAX(recorded_at) AS period_end
+          COUNT(*) AS reading_count
        FROM water_quality_readings
        WHERE pond_id = ?
-         AND recorded_at >= (SELECT MAX(recorded_at) FROM water_quality_readings WHERE pond_id = ?) - ${intervalSql}`,
-      [ownedPond, ownedPond]
+         AND recorded_at >= ? AND recorded_at <= ?`,
+      [ownedPond, range.start, range.end]
     );
     aggregates = rows[0];
   }
@@ -255,9 +266,9 @@ router.get('/reports/summary', async (req, res) => {
   const [incidents] = await pool.query(
     `SELECT created_at, parameter, alert_message, alert_level FROM early_warning_notifications
      WHERE pond_id = ?
-       AND created_at >= (SELECT COALESCE(MAX(recorded_at), NOW()) FROM water_quality_readings WHERE pond_id = ?) - ${intervalSql}
+       AND created_at >= ? AND created_at <= ?
      ORDER BY created_at DESC`,
-    [pondId, pondId]
+    [ownedPond, range.start, range.end]
   );
 
   // A parameter with no data in the period is 'stale' (no data), not 'offline':
@@ -279,8 +290,8 @@ router.get('/reports/summary', async (req, res) => {
   res.json({
     pondName: pondRows[0].pond_name,
     period,
-    periodStart: iso(aggregates?.period_start),
-    periodEnd: iso(aggregates?.period_end),
+    periodStart: iso(range.start),
+    periodEnd: iso(range.end),
     timezone: DISPLAY_TIMEZONE,
     readingCount: aggregates?.reading_count || 0,
     parameters: [
@@ -300,20 +311,19 @@ router.get('/reports/summary', async (req, res) => {
 });
 
 // GET /api/reports/list?pondId=1  - the 3 report cards (Weekly/Monthly/Daily).
-// Computed from the current date rather than stored, since they're just
-// "the last 7/30/1 day(s) as of now" - nothing to persist. Dates are
-// calendar days in the display zone, not the server's.
+// Computed from the current time rather than stored. Weekly/monthly use rolling
+// 7/30-day windows; daily starts at midnight in the display timezone.
 router.get('/reports/list', async (req, res) => {
   const [pondRows] = await pool.query('SELECT pond_name FROM ponds WHERE pond_id = ? AND farm_id = ?', [req.query.pondId, req.farmId]);
   const pondName = pondRows[0]?.pond_name || '';
   const now = new Date();
-  const weekAgo = new Date(now.getTime() - 7 * 86400000);
-  const monthAgo = new Date(now.getTime() - 30 * 86400000);
+  const weekly = reportPeriodRange('weekly', now);
+  const monthly = reportPeriodRange('monthly', now);
 
   res.json([
-    { id: 'weekly', title: `Weekly Summary ${pondName}`, subtitle: `${formatDateLong(weekAgo)} \u2013 ${formatDateLong(now)}`, period: 'weekly' },
-    { id: 'monthly', title: 'Monthly Summary', subtitle: formatDateLong(monthAgo), period: 'monthly' },
-    { id: 'daily', title: 'Daily Summary', subtitle: formatDateLong(now), period: 'daily' },
+    { id: 'daily', title: `Daily Summary ${pondName}`, subtitle: formatDateLong(now), period: 'daily' },
+    { id: 'weekly', title: `Weekly Summary ${pondName}`, subtitle: `${formatDateLong(weekly.start)} \u2013 ${formatDateLong(weekly.end)}`, period: 'weekly' },
+    { id: 'monthly', title: `Monthly Summary ${pondName}`, subtitle: `${formatDateLong(monthly.start)} \u2013 ${formatDateLong(monthly.end)}`, period: 'monthly' },
   ]);
 });
 

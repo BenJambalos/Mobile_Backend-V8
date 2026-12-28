@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   status         ENUM('active', 'disabled', 'suspended', 'pending', 'rejected') NOT NULL DEFAULT 'pending', -- CORRECTION 7
   created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  last_seen_at   TIMESTAMP NULL DEFAULT NULL,
   UNIQUE KEY username (username)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

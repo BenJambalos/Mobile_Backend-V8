@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const pool = require('../db');
 const { signToken } = require('../middleware/auth');
 const { sweepStaleReadings } = require('../utils/readingFreshness');
+const { dayKey } = require('../utils/time');
 
 const BASE = process.env.API_BASE || 'http://localhost:4000/api';
 let pass = 0, fail = 0;
@@ -272,11 +273,33 @@ const paramAlerts = (list, parameter) => list.filter((n) => n.parameter === para
     check("G11 another farm's trend is empty (pond not theirs)", (await call('GET', `/reports/trend?pondId=${T.pondId}&hours=48`, { token: tokB })).body.pointCount === 0);
     check("G12 another farm's reading logs are empty", (await call('GET', `/reports/reading-logs?pondId=${T.pondId}`, { token: tokB })).body.length === 0);
     check('G13 unauthenticated report access is refused', (await call('GET', `/reports/trend?pondId=${T.pondId}`)).status === 401);
+    await pool.query(
+      'UPDATE water_quality_readings SET recorded_at = NOW() - INTERVAL 10 MINUTE WHERE pond_id = ?',
+      [T.pondId]
+    );
+    await pool.query(
+      `INSERT INTO water_quality_readings
+         (device_id, pond_id, temperature, ph_level, dissolved_oxygen, salinity, recorded_at)
+       VALUES (?, ?, 28, 8, 6, 20, NOW() - INTERVAL 10 DAY)`,
+      [T.deviceId, T.pondId]
+    );
     const sm = (await call('GET', `/reports/summary?pondId=${T.pondId}&period=weekly`, { token: tokT })).body;
-    check('G14 report summary: ISO period, parameters with status, a parameter without data is "stale" not "offline"/"normal"',
-      sm.periodStart === '2026-10-27T02:10:00.000Z' && sm.parameters.length === 4, sm);
+    check('G14 weekly report covers seven days and includes only readings in that window',
+      Date.parse(sm.periodEnd) - Date.parse(sm.periodStart) === 7 * 86400000 &&
+        sm.readingCount === 4 && sm.parameters.length === 4,
+      sm);
+    const dailySummary = (await call('GET', `/reports/summary?pondId=${T.pondId}&period=daily`, { token: tokT })).body;
+    check('G15 daily report uses the current Manila calendar day',
+      dailySummary.readingCount === 4 &&
+        dayKey(dailySummary.periodStart) === dayKey(dailySummary.periodEnd),
+      dailySummary);
+    const monthlySummary = (await call('GET', `/reports/summary?pondId=${T.pondId}&period=monthly`, { token: tokT })).body;
+    check('G16 monthly report covers 30 days and includes older readings',
+      Date.parse(monthlySummary.periodEnd) - Date.parse(monthlySummary.periodStart) === 30 * 86400000 &&
+        monthlySummary.readingCount === 5,
+      monthlySummary);
     const sm2 = (await call('GET', `/reports/summary?pondId=${E.pondId}&period=weekly`, { token: tokE })).body;
-    check('G15 summary for a pond with no data: every parameter "stale", reading count 0', sm2.readingCount === 0 && sm2.parameters.every((p) => p.status === 'stale'), sm2.parameters);
+    check('G17 summary for a pond with no data: every parameter "stale", reading count 0', sm2.readingCount === 0 && sm2.parameters.every((p) => p.status === 'stale'), sm2.parameters);
 
     // =============================================================== authorization
     check('X1 notifications of another farm are not visible', !(await notifs(tokB)).some((n) => n.pondName === 'H pond'));

@@ -57,6 +57,10 @@ router.post('/login', async (req, res) => {
     `INSERT INTO activity_logs (account_id, action_type, action_description) VALUES (?, 'login', 'Signed in from mobile app.')`,
     [account.account_id]
   );
+  await pool.query(
+    'UPDATE accounts SET last_seen_at = CURRENT_TIMESTAMP WHERE account_id = ?',
+    [account.account_id]
+  );
 
   res.json({
     token,
@@ -82,6 +86,27 @@ router.get('/me', requireAuth, async (req, res) => {
     accountStatus: statusLabel(account.status),
     setup,
   });
+});
+
+// POST /api/auth/presence/heartbeat [auth]
+// An active app reports every 10 seconds. Admin status expires 30 seconds
+// after its last heartbeat, so a killed/backgrounded app goes offline too.
+router.post('/presence/heartbeat', requireAuth, async (req, res) => {
+  await pool.query(
+    `UPDATE accounts SET last_seen_at = CURRENT_TIMESTAMP
+     WHERE account_id = ? AND status = 'active'`,
+    [req.accountId]
+  );
+  res.json({ online: true });
+});
+
+// POST /api/auth/logout [auth]
+router.post('/logout', requireAuth, async (req, res) => {
+  await pool.query(
+    'UPDATE accounts SET last_seen_at = NULL WHERE account_id = ?',
+    [req.accountId]
+  );
+  res.json({ online: false });
 });
 
 // POST /api/auth/signup
